@@ -50,6 +50,7 @@ class Spidey(commands.Bot):
         await self.load_extension("actions")      # 🤗 Actions (/hug /slap /punch /dance, /interact, /react)
         await self.load_extension("ai_chat")      # 🧠 AI Chat (@Spidey <question>)
         await self.load_extension("autoreact")    # ⚡ Auto React (word/sentence -> emoji or reply, edited in the dashboard)
+        await self.load_extension("ai_agent")     # ✨ Spidey AI in the dashboard (set settings, build servers, audit permissions)
         await self.load_extension("dashboard")    # 🖥️ Web dashboard (load LAST)
         
         await self.tree.sync()

@@ -206,6 +206,7 @@ def schema():
     return [dict(id=s["id"], title=s["title"], fields=[{k: v for k, v in f.items() if k not in ("get", "set", "path")} for f in s["fields"]]) for s in SECTIONS]
 
 M = sys.modules[__name__]
+HELPERS: dict = {}   # filled in by build(); used by ai_agent.py
 
 # ================= web server + Discord login =================
 
@@ -701,13 +702,52 @@ def build(bot) -> web.Application:
         cog.data[str(g.id)] = new; cog.save()
         return J(ar_out(new))
 
+    # the AI assistant (ai_agent.py) reuses these so it validates everything exactly like the dashboard does
+    M.HELPERS = dict(clean_panel=clean_panel, panel_msg=panel_msg, clean_tpl=clean_tpl, tpl_msg=tpl_msg, clean_rr=clean_rr)
+
+    # ---------- AI assistant (logic lives in ai_agent.py) ----------
+    def ai_route(fn):
+        async def handler(request):
+            gid = request.match_info["id"]
+            if (e := deny(request, gid)): return e
+            cog = bot.get_cog("AIAgent")
+            if not cog: return J({"error": "The AI assistant isn't loaded. Add  await self.load_extension(\"ai_agent\")  to bot.py (before the dashboard) and restart."}, status=503)
+            u = request["s"]["user"]
+            try: body = await request.json()
+            except Exception: body = {}
+            try: return J(await fn(request, cog, bot.get_guild(int(gid)), int(u["id"]), u.get("global_name") or u.get("username") or "admin", body if isinstance(body, dict) else {}))
+            except Exception as ex:
+                if hasattr(ex, "status"): return J({"error": str(ex)}, status=ex.status)   # AgentError: a message meant for the admin
+                raise
+        return handler
+
+    @ai_route
+    async def ai_state(request, cog, g, uid, name, body): return cog.state(g, uid)
+    @ai_route
+    async def ai_chat(request, cog, g, uid, name, body): return {"job": cog.start_chat(g, uid, name, body.get("message", ""))}
+    @ai_route
+    async def ai_apply(request, cog, g, uid, name, body): return {"job": cog.start_apply(g, uid, name, request.match_info["bid"], bool(body.get("wipe")))}
+    @ai_route
+    async def ai_undo(request, cog, g, uid, name, body): return {"job": cog.start_undo(g, uid, name, request.match_info["bid"])}
+    @ai_route
+    async def ai_dismiss(request, cog, g, uid, name, body): cog.dismiss(g, uid, request.match_info["bid"]); return {"ok": True}
+    @ai_route
+    async def ai_mode(request, cog, g, uid, name, body): cog.set_mode(g, uid, body.get("mode")); return {"ok": True}
+    @ai_route
+    async def ai_reset(request, cog, g, uid, name, body): cog.reset(g, uid); return {"ok": True}
+    @ai_route
+    async def ai_job(request, cog, g, uid, name, body):
+        st = cog.job_state(request.match_info["jid"], g.id, uid, int(request.query.get("since") or 0))
+        if st is None: raise type("NotFound", (Exception,), {"status": 404})("That job is gone")
+        return st
+
     async def logo(request): return web.Response(body=base64.b64decode(LOGO_B64), content_type="image/jpeg", headers={"Cache-Control": "public, no-store"})
 
     async def index(request): return web.Response(text=INDEX_HTML, content_type="text/html")
     app = web.Application(middlewares=[session_mw])
     app.add_routes([web.get("/", index), web.get("/auth/login", login), web.get("/auth/callback", callback), web.get("/auth/logout", logout),
         web.get("/api/config", config), web.get("/api/me", me), web.get("/api/schema", schema), web.get("/api/guilds", guilds),
-        web.get("/api/guilds/{id}", guild_get), web.get("/api/guilds/{id}/overview", overview), web.get("/logo.jpg", logo), web.get("/spidey-pfp.jpg", logo), web.get("/api/guilds/{id}/rroles", rr_list), web.put("/api/guilds/{id}/rroles/{pid}", rr_put), web.delete("/api/guilds/{id}/rroles/{pid}", rr_delete), web.post("/api/guilds/{id}/rroles/{pid}/post", rr_post), web.get("/api/guilds/{id}/giveaways", gw_list), web.post("/api/guilds/{id}/giveaways", gw_start), web.post("/api/guilds/{id}/giveaways/{gid}/{act}", gw_act), web.delete("/api/guilds/{id}/giveaways/{gid}", gw_del), web.get("/api/guilds/{id}/inviters", inviters), web.get("/api/guilds/{id}/cases", cases_get), web.put("/api/guilds/{id}/cases/{cid}", case_put), web.delete("/api/guilds/{id}/cases/{cid}", case_delete), web.get("/api/guilds/{id}/templates", tpl_get), web.put("/api/guilds/{id}/templates/{tid}", tpl_put), web.delete("/api/guilds/{id}/templates/{tid}", tpl_delete), web.post("/api/guilds/{id}/templates/{tid}/send", tpl_send), web.get("/api/guilds/{id}/panels", panels_get), web.put("/api/guilds/{id}/panels/{pid}", panel_put), web.delete("/api/guilds/{id}/panels/{pid}", panel_delete), web.post("/api/guilds/{id}/panels/{pid}/post", panel_post), web.post("/api/guilds/{id}/announce", announce), web.get("/api/guilds/{id}/autoreact", ar_get), web.put("/api/guilds/{id}/autoreact", ar_put), web.put("/api/guilds/{id}/{sec}", section_put)])
+        web.get("/api/guilds/{id}", guild_get), web.get("/api/guilds/{id}/overview", overview), web.get("/logo.jpg", logo), web.get("/spidey-pfp.jpg", logo), web.get("/api/guilds/{id}/rroles", rr_list), web.put("/api/guilds/{id}/rroles/{pid}", rr_put), web.delete("/api/guilds/{id}/rroles/{pid}", rr_delete), web.post("/api/guilds/{id}/rroles/{pid}/post", rr_post), web.get("/api/guilds/{id}/giveaways", gw_list), web.post("/api/guilds/{id}/giveaways", gw_start), web.post("/api/guilds/{id}/giveaways/{gid}/{act}", gw_act), web.delete("/api/guilds/{id}/giveaways/{gid}", gw_del), web.get("/api/guilds/{id}/inviters", inviters), web.get("/api/guilds/{id}/cases", cases_get), web.put("/api/guilds/{id}/cases/{cid}", case_put), web.delete("/api/guilds/{id}/cases/{cid}", case_delete), web.get("/api/guilds/{id}/templates", tpl_get), web.put("/api/guilds/{id}/templates/{tid}", tpl_put), web.delete("/api/guilds/{id}/templates/{tid}", tpl_delete), web.post("/api/guilds/{id}/templates/{tid}/send", tpl_send), web.get("/api/guilds/{id}/panels", panels_get), web.put("/api/guilds/{id}/panels/{pid}", panel_put), web.delete("/api/guilds/{id}/panels/{pid}", panel_delete), web.post("/api/guilds/{id}/panels/{pid}/post", panel_post), web.post("/api/guilds/{id}/announce", announce), web.get("/api/guilds/{id}/autoreact", ar_get), web.put("/api/guilds/{id}/autoreact", ar_put), web.get("/api/guilds/{id}/ai", ai_state), web.post("/api/guilds/{id}/ai/chat", ai_chat), web.post("/api/guilds/{id}/ai/mode", ai_mode), web.post("/api/guilds/{id}/ai/reset", ai_reset), web.get("/api/guilds/{id}/ai/jobs/{jid}", ai_job), web.post("/api/guilds/{id}/ai/cards/{bid}/apply", ai_apply), web.post("/api/guilds/{id}/ai/cards/{bid}/undo", ai_undo), web.post("/api/guilds/{id}/ai/cards/{bid}/dismiss", ai_dismiss), web.put("/api/guilds/{id}/{sec}", section_put)])
     from urllib.parse import urlparse
     path = (urlparse(REDIRECT or "").path or "").rstrip("/")
     if path and path not in ("/auth/callback", "") and not any(getattr(r, "resource", None) and r.resource.canonical == path for r in app.router.routes()):
@@ -951,6 +991,187 @@ header{gap:12px}header #title{min-width:0;overflow:hidden;text-overflow:ellipsis
 .dmsg.mini{padding:10px;font-size:.82rem;pointer-events:none}.eth.fake{display:grid;place-items:center;background:#5865f2;color:#fff;font-weight:700;border-radius:50%;width:44px;height:44px;flex:none}
 .selmock{background:#1e1f22;border:1px solid #3f4147;border-radius:6px;padding:10px 12px;margin-top:8px;color:#b5bac1}
 .rx{display:inline-grid;place-items:center;min-width:34px;height:28px;padding:0 8px;border-radius:8px;background:#2b2d31;border:1px solid #3f4147}
+/* ===== Spidey AI ===== */
+#main.ai{overflow:hidden;padding:0 0 0 0;display:flex;flex-direction:column;min-height:0}
+#main.ai>#greet,#main.ai>#secTitle,#main.ai>#secDesc{display:none}
+#main.ai>#fields{flex:1;min-height:0;display:flex;flex-direction:column}
+#main.ai>#fields>*{animation:none}
+.aiw{--ok:#3ddc97;--warn:#f2b84b;--sky:#9fc4ff;--lilac:#d6b3ff;flex:1;min-height:0;display:flex;flex-direction:column;position:relative}
+.ai-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:2px 2px 14px;flex:none;flex-wrap:wrap}
+.ai-id{display:flex;align-items:center;gap:12px;min-width:0}
+.ai-id b{font-size:1.15rem;letter-spacing:-.01em;display:block;line-height:1.2}
+.ai-id small{color:var(--mu);display:block}
+.ai-av{position:relative;width:40px;height:40px;flex:none}
+.ai-av img{width:100%;height:100%;border-radius:50%;object-fit:cover;border:1px solid #e0222d66;box-shadow:0 0 18px #e0222d33}
+.ai-dot{position:absolute;right:-1px;bottom:-1px;width:11px;height:11px;border-radius:50%;background:var(--ok);border:2px solid var(--bg)}
+.ai-dot.off{background:var(--bad)}
+.ai-tools{display:flex;align-items:center;gap:10px}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:10px;padding:3px;background:var(--panel)}
+.seg button{border:0;background:none;color:var(--mu);padding:6px 12px;border-radius:7px;cursor:pointer;font-weight:600;font-size:.85rem;transition:background .2s,color .2s}
+.seg button.on{background:var(--acx);color:#ffb3b8;box-shadow:inset 0 0 0 1px #e0222d55}
+.ai-scroll{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:6px 6px 24px 2px}
+.ai-col{max-width:820px;margin:0 auto;display:flex;flex-direction:column;gap:20px}
+/* empty state */
+.ai-empty{max-width:820px;margin:0 auto;padding:6px 0 20px;animation:pop .5s both}
+.ai-empty h1{font-size:clamp(1.7rem,4.6vw,2.5rem);letter-spacing:-.035em;line-height:1.1;margin:8px 0 10px;overflow-wrap:anywhere}
+.ai-empty h1 em{font-style:normal;color:var(--ac);text-shadow:0 0 28px #e0222d55}
+.ai-empty>p{color:var(--mu);max-width:580px;margin:0 0 28px}
+.ai-ideas{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px}
+.ai-ideas h5{margin:0 0 6px;font-size:.85rem;font-weight:700;color:var(--mu)}
+.idea{display:flex;align-items:center;gap:10px;width:100%;text-align:left;background:none;border:0;border-top:1px solid var(--line);padding:12px 2px;color:var(--tx);cursor:pointer;transition:color .15s,padding .2s;line-height:1.35}
+.idea:hover{color:#ffb3b8;padding-left:8px}
+.idea svg{margin-left:auto;width:16px;height:16px;stroke:var(--mu);fill:none;stroke-width:2;flex:none}
+.ai-off{border:1px solid #f2b84b55;background:#f2b84b10;color:#f6d28b;border-radius:12px;padding:12px 16px;margin:0 0 20px}
+/* messages */
+.ai-u{align-self:flex-end;max-width:min(86%,640px);background:var(--acx);border:1px solid #e0222d44;color:#ffe8ea;padding:10px 15px;border-radius:16px 16px 4px 16px;white-space:pre-wrap;overflow-wrap:anywhere;animation:pop .3s both}
+.am{position:relative;padding-left:46px;animation:pop .35s both;min-width:0}
+.am-av{position:absolute;left:0;top:0;width:30px;height:30px;border-radius:50%;object-fit:cover;border:1px solid #e0222d55}
+.am::before{content:"";position:absolute;left:14.5px;top:36px;bottom:-20px;width:1px;background:linear-gradient(#e0222d77,#e0222d00)}
+.ai-col>.am:last-child::before{display:none}
+.am-text{line-height:1.6;overflow-wrap:anywhere}
+.am-text p{margin:0 0 .65em}.am-text p:last-child{margin-bottom:0}
+.am-text ul,.am-text ol{margin:.2em 0 .7em;padding-left:1.3em}.am-text li{margin:.15em 0}
+.am-text h4{margin:.9em 0 .3em;font-size:1rem}
+.am-text code{background:#ffffff12;padding:1px 6px;border-radius:6px;font:.88em ui-monospace,SFMono-Regular,Menlo,monospace}
+.am-text pre{background:#0e0e11;border:1px solid var(--line);border-radius:10px;padding:10px 12px;overflow:auto;margin:.5em 0}
+.am-text pre code{background:none;padding:0}
+.am-text a{color:#ff9aa1}
+.steps{margin:0 0 9px;color:var(--mu);font-size:.82rem}
+.steps summary{cursor:pointer;list-style:none;display:inline-flex;align-items:center;gap:7px;padding:3px 11px 3px 9px;border:1px solid var(--line);border-radius:99px;user-select:none}
+.steps summary::-webkit-details-marker{display:none}
+.steps summary:hover{color:var(--tx)}
+.steps ul{margin:8px 0 0;padding:0;list-style:none;display:flex;flex-direction:column;gap:3px}
+.steps li:before{content:"\2713";color:var(--ok);margin-right:8px}
+.aerr{border:1px solid #ff8a8a55;background:#ff8a8a10;color:#ffb3b3;border-radius:12px;padding:10px 14px}
+/* live activity */
+.live .am-av{animation:aiPulse 1.7s ease-in-out infinite}
+@keyframes aiPulse{50%{box-shadow:0 0 0 6px #e0222d22,0 0 22px #e0222d77}}
+.live-now{display:flex;align-items:center;gap:6px;min-height:30px}
+.live-now .ai-dots{display:inline-flex;gap:3px;margin-left:2px}
+.live-now .ai-dots i{width:4px;height:4px;border-radius:50%;background:var(--ac);animation:aiDot 1.2s infinite both}
+.live-now .ai-dots i:nth-child(2){animation-delay:.15s}.live-now .ai-dots i:nth-child(3){animation-delay:.3s}
+@keyframes aiDot{0%,80%,100%{opacity:.2;transform:scale(.7)}40%{opacity:1;transform:scale(1)}}
+.live-steps{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.chip{display:inline-flex;align-items:center;gap:6px;font-size:.8rem;padding:3px 10px;border-radius:99px;border:1px solid var(--line);color:var(--mu);animation:pop .3s both}
+.chip.ok:before{content:"\2713";color:var(--ok)}
+.chip.go{color:var(--tx);border-color:#e0222d66}
+.chip.go:before{content:"";width:8px;height:8px;border-radius:50%;border:2px solid var(--ac);border-top-color:transparent;animation:spin .8s linear infinite}
+.chip.wa{color:var(--warn);border-color:#f2b84b55}
+@keyframes spin{to{transform:rotate(360deg)}}
+/* cards */
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden;margin-top:10px;animation:pop .4s both;max-width:100%}
+.card-h{display:flex;align-items:center;gap:10px;padding:11px 16px;border-bottom:1px solid var(--line);font-weight:600}
+.card-h .grow{flex:1}
+.badge{font-size:.72rem;padding:2px 9px;border-radius:99px;font-weight:600;border:1px solid;white-space:nowrap}
+.badge.ok{color:var(--ok);border-color:#3ddc9755;background:#3ddc9712}
+.badge.wait{color:var(--warn);border-color:#f2b84b55;background:#f2b84b12}
+.badge.dim{color:var(--mu);border-color:var(--line)}
+.badge.bad{color:var(--bad);border-color:#ff8a8a55;background:#ff8a8a10}
+.it{list-style:none;margin:0;padding:6px 16px 10px}
+.it li{display:flex;gap:10px;padding:7px 0;align-items:flex-start;border-bottom:1px dashed #38282d99;overflow-wrap:anywhere}
+.it li:last-child{border:0}
+.mk{flex:none;width:18px;height:18px;border-radius:50%;display:grid;place-items:center;font-size:.68rem;margin-top:2px;font-weight:700}
+.mk.ok{background:#3ddc9722;color:var(--ok)}.mk.no{background:#ff8a8a22;color:var(--bad)}.mk.wait{background:#f2b84b22;color:var(--warn)}
+.it .rk{margin-left:auto;flex:none}
+.card-f{display:flex;justify-content:flex-end;align-items:center;gap:10px;padding:10px 14px;border-top:1px solid var(--line);background:#ffffff04;flex-wrap:wrap}
+.card-f .grow{flex:1}
+.btn.dng{background:#b3121b;color:#fff}
+.btn[disabled]{opacity:.5;cursor:default}
+/* blueprint */
+.bp{border-color:#e0222d55;box-shadow:0 0 0 1px #e0222d14,0 18px 50px #0007}
+.bp-top{padding:16px 18px 6px;display:flex;justify-content:space-between;gap:14px;flex-wrap:wrap;align-items:flex-end}
+.bp-top small{color:var(--mu);display:block}
+.bp-top h3{color:var(--tx);margin:2px 0 0;font-size:1.25rem;letter-spacing:-.02em;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.bp-nums{display:flex;gap:20px}
+.bp-nums div{text-align:right}
+.bp-nums b{display:block;font-size:1.35rem;line-height:1.05;font-variant-numeric:tabular-nums}
+.bp-nums span{font-size:.75rem;color:var(--mu)}
+.bp-warn{margin:8px 18px 0;padding:9px 12px;border:1px solid #f2b84b55;background:#f2b84b12;color:#f6d28b;border-radius:10px;font-size:.88rem}
+.bp-res{margin:8px 18px 12px;color:var(--mu);font-size:.9rem}
+.bp-res.bad{color:var(--warn)}
+.bp-tabs{display:flex;gap:4px;padding:12px 14px 0;border-bottom:1px solid var(--line);overflow-x:auto;scrollbar-width:none}
+.bp-tabs button{background:none;border:0;color:var(--mu);padding:9px 14px;cursor:pointer;font-weight:600;border-bottom:2px solid transparent;margin-bottom:-1px;white-space:nowrap;transition:color .15s}
+.bp-tabs button:hover{color:var(--tx)}
+.bp-tabs button.on{color:var(--tx);border-color:var(--ac)}
+.bp-body{max-height:min(52vh,480px);overflow:auto;padding:14px 18px;scrollbar-width:thin;
+  background:linear-gradient(#ffffff07 1px,transparent 1px) 0 0/26px 26px,linear-gradient(90deg,#ffffff07 1px,transparent 1px) 0 0/26px 26px,#141418}
+.bp-note{color:var(--mu);font-size:.85rem;margin:0 0 12px}
+.bp-cat{margin-bottom:8px}
+.bp-ch{display:flex;align-items:center;gap:9px;width:100%;background:none;border:0;padding:6px 0;cursor:pointer;text-align:left;color:var(--tx)}
+.bp-ch b{letter-spacing:.02em;font-size:.9rem}
+.bp-ch .cv{width:14px;height:14px;transition:transform .2s;stroke:var(--mu);fill:none;stroke-width:2.2;flex:none}
+.bp-cat:not(.shut) .cv{transform:rotate(90deg)}
+.bp-ch small{color:var(--mu);margin-left:auto;font-variant-numeric:tabular-nums}
+.bp-list{margin-left:6px;padding-left:16px;border-left:1px solid #e0222d55}
+.bp-cat.shut .bp-list{display:none}
+.bp-row{display:flex;align-items:center;gap:9px;padding:4px 0;position:relative;min-width:0}
+.bp-row:before{content:"";position:absolute;left:-16px;top:50%;width:10px;height:1px;background:#e0222d55}
+.bp-row svg{width:15px;height:15px;stroke:var(--mu);fill:none;stroke-width:2;flex:none}
+.bp-row .nm{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:0 1 auto;min-width:0}
+.bp-row .tp{color:var(--mu);font-size:.8rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1 1 0;min-width:0}
+.bp-row .sp{flex:1 1 0}
+.pill{font-size:.7rem;padding:1px 8px;border-radius:99px;border:1px solid var(--line);color:var(--mu);white-space:nowrap;flex:none}
+.pill.a-staff,.pill.a-mods,.pill.a-admin{color:#ffb3b8;border-color:#e0222d66;background:#e0222d14}
+.pill.a-readonly,.pill.a-lobby{color:var(--warn);border-color:#f2b84b55;background:#f2b84b10}
+.pill.a-public{color:var(--ok);border-color:#3ddc9755;background:#3ddc9710}
+.pill.a-verify{color:var(--sky);border-color:#9fc4ff55;background:#9fc4ff10}
+.pill.a-roles{color:var(--lilac);border-color:#d6b3ff55;background:#d6b3ff10}
+/* permission matrix */
+.mx-leg{display:flex;gap:18px;flex-wrap:wrap;color:var(--mu);font-size:.8rem;margin-bottom:10px;align-items:center}
+.mx-leg span{display:inline-flex;align-items:center;gap:7px}
+.bp-mx{overflow:auto;border:1px solid var(--line);border-radius:10px;max-height:380px;scrollbar-width:thin}
+.bp-mx table{border-collapse:separate;border-spacing:0;min-width:100%;font-size:.84rem}
+.bp-mx th,.bp-mx td{padding:6px 8px;text-align:center;border-bottom:1px solid #38282d66;background:#141418}
+.bp-mx thead th{position:sticky;top:0;z-index:2;background:#1a1a1f;vertical-align:bottom;min-width:84px;font-weight:600}
+.bp-mx th.rn{position:sticky;left:0;z-index:1;text-align:left;min-width:168px;max-width:210px;background:#17171b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:400}
+.bp-mx thead th.rn{z-index:3;background:#1a1a1f}
+.bp-mx tr.cat th,.bp-mx tr.cat td{background:#211b1e;font-weight:700}
+.bp-mx tbody tr:not(.cat):hover td,.bp-mx tbody tr:not(.cat):hover th{background:#1e1b1e}
+.col-h{display:flex;flex-direction:column;align-items:center;gap:3px;line-height:1.25}
+.col-h i{width:24px;height:4px;border-radius:2px;display:block}
+.col-h small{color:var(--mu);font-weight:400;font-size:.72rem}
+.cell{display:inline-block;width:14px;height:14px;border-radius:50%;vertical-align:middle}
+.c2 .cell{background:var(--ok);box-shadow:0 0 10px #3ddc9755}
+.c1 .cell{border:2px solid var(--ok);background:linear-gradient(90deg,var(--ok) 50%,transparent 50%)}
+.c0 .cell{width:10px;height:2px;border-radius:2px;background:#5a4a4f}
+/* roles + settings tabs */
+.bp-roles{display:flex;flex-direction:column;gap:6px}
+.rr{display:flex;align-items:center;gap:12px;padding:8px 12px;border:1px solid var(--line);border-radius:10px;background:#1a1a1fe6;flex-wrap:wrap}
+.sw8{width:12px;height:12px;border-radius:50%;flex:none;box-shadow:0 0 0 2px #ffffff14}
+.rr .tier{color:var(--mu);font-size:.8rem;margin-left:auto}
+.perm{font-size:.72rem;padding:1px 7px;border-radius:6px;background:#e0222d18;color:#ffb3b8;border:1px solid #e0222d44}
+.bp-set{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
+.bp-set li{display:flex;gap:12px;padding:9px 12px;border:1px solid var(--line);border-radius:10px;background:#1a1a1fe6;overflow-wrap:anywhere}
+.bp-set li b{color:var(--mu);font-weight:600;min-width:88px;text-transform:capitalize;flex:none}
+.bp-foot{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:12px 16px;border-top:1px solid var(--line);flex-wrap:wrap;background:#ffffff04}
+.bp-foot .bp-acts{display:flex;gap:10px;margin-left:auto}
+.wipe{display:flex;align-items:center;gap:10px;cursor:pointer;color:var(--mu);font-size:.88rem;max-width:460px}
+.wipe.on{color:#ffb3b8}
+.wipe .sw{flex:none}
+/* progress */
+.bp-run{padding:16px 18px;display:flex;flex-direction:column;gap:12px}
+.run-top{display:flex;justify-content:space-between;gap:12px;color:var(--mu);font-size:.88rem}
+.run-top b{color:var(--tx);font-variant-numeric:tabular-nums}
+.run-top span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.pbar{height:8px;border-radius:99px;background:#ffffff10;overflow:hidden;position:relative}
+.pbar i{position:absolute;inset:0 auto 0 0;width:2%;background:linear-gradient(90deg,#8a1219,var(--ac));border-radius:99px;transition:width .45s cubic-bezier(.3,.9,.3,1);box-shadow:0 0 14px #e0222d99}
+.log{max-height:230px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:8px 12px;background:#101013;font-size:.82rem;display:flex;flex-direction:column;gap:2px;scrollbar-width:thin}
+.log div{display:flex;gap:9px;animation:logIn .35s both;color:#d9cfd1;overflow-wrap:anywhere}
+.log div i{font-style:normal;width:14px;text-align:center;flex:none;color:var(--mu)}
+.log .create i{color:var(--ok)}.log .delete i{color:var(--bad)}.log .warn{color:var(--warn)}.log .warn i{color:var(--warn)}
+.log .reuse i{color:var(--sky)}.log .setting i{color:var(--lilac)}.log .post i{color:var(--warn)}
+@keyframes logIn{from{opacity:0;transform:translateX(-6px)}to{opacity:1;transform:none}}
+/* composer */
+.ai-comp{flex:none;padding:10px 2px 6px;max-width:860px;width:100%;margin:0 auto}
+.ai-box{display:flex;align-items:flex-end;gap:8px;background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:8px 8px 8px 16px;transition:border-color .2s,box-shadow .2s}
+.ai-box:focus-within{border-color:#e0222d99;box-shadow:0 0 0 3px #e0222d22}
+.ai-box textarea{flex:1;min-width:0;background:none;border:0;outline:0;resize:none;min-height:0;height:38px;max-height:160px;padding:7px 0;max-width:none;width:auto;line-height:1.5;border-radius:0}
+.ai-send{flex:none;width:40px;height:40px;border-radius:12px;border:0;background:var(--ac);color:#fff;cursor:pointer;display:grid;place-items:center;transition:transform .15s,opacity .2s,box-shadow .2s}
+.ai-send:hover:not(:disabled){transform:translateY(-1px);box-shadow:0 6px 20px #e0222d66}
+.ai-send:disabled{opacity:.35;cursor:default}
+.ai-send svg{width:20px;height:20px;stroke:#fff;fill:none;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+.ai-hint{display:block;text-align:center;color:var(--mu);font-size:.75rem;margin-top:7px}
+@media(max-width:820px){.ai-id{display:none}.ai-head{justify-content:flex-start;padding-bottom:10px}.bp-mx th.rn{min-width:116px;max-width:116px;font-size:.78rem}.bp-mx thead th{min-width:74px}.bp-top{padding:14px 14px 6px}.bp-warn{margin:8px 14px 0}.bp-res{margin-left:14px;margin-right:14px}.bp-tabs{padding:10px 6px 0}.ai-empty h1{margin-top:0}.ai-ideas{grid-template-columns:1fr;gap:14px}.bp-nums{gap:14px}.bp-row .tp{display:none}.bp-row .sp{display:block}.bp-body{padding:12px}.am{padding-left:40px}.ai-hint{display:none}.seg button{padding:6px 10px}}
 </style></head><body>
 <div class="prog" id="prog"></div><div class="scrim" id="scrim"></div><div class="boot" id="boot"></div>
 <section id="login" class="login hide"><div class="hang"><i class="cord"></i><img class="medal" src="/spidey-pfp.jpg?v=2" alt="Spidey"></div><div class="in">
@@ -1007,10 +1228,10 @@ async function loadServers(){
 }
 const SPECIAL=[['overview','Overview'],['board','Leaderboard'],['cases','Mod cases'],['panels','Ticket panels'],['otickets','Open tickets'],['announce','Announce']];
 let TABS=[],OV=null;
-const TITLES={autoreact:'React',rroles:'Reaction roles',giveaways:'Giveaways',invites:'Invite tracker',inviters:'Top inviters',leave:'Leave messages',joinroles:'Join roles',messages:'Messages',overview:'Overview',automod:'AutoMod',welcome:'Welcome',leveling:'Leveling',moderation:'Moderation',utility:'Suggestions',tickets:'Ticket settings',panels:'Ticket panels',otickets:'Open tickets',board:'Leaderboard',cases:'Mod cases',announce:'Announce'};
-const ICON={autoreact:'\u26a1',rroles:'\ud83c\udff7\ufe0f',giveaways:'\ud83c\udf89',invites:'\ud83d\udce8',inviters:'\ud83c\udfc5',leave:'\ud83d\udeaa',joinroles:'\ud83c\udfad',messages:'\ud83d\udcac',overview:'\ud83c\udfe0',automod:'\ud83d\udee1\ufe0f',welcome:'\ud83d\udc4b',leveling:'\u2b50',moderation:'\ud83d\udd28',utility:'\ud83d\udca1',tickets:'\u2699\ufe0f',panels:'\ud83c\udfab',otickets:'\ud83d\udceb',board:'\ud83c\udfc6',cases:'\ud83d\udccb',announce:'\ud83d\udce3'};
-const DESC={autoreact:'React with emojis or reply when a message contains a word or sentence you choose.',rroles:'Let members pick their own roles with buttons, a menu or emoji reactions.',giveaways:'Start giveaways and let members enter with one button.',invites:'See who invited each new member and post it to a channel.',inviters:'The members who brought in the most people.',leave:'Say goodbye when someone leaves the server.',joinroles:'Roles and checks for brand new members.',messages:'Build reusable messages with embeds and buttons, then send them anywhere.',overview:'A quick look at your server and what Spidey is doing in it.',automod:'Rules that keep your chat clean.',welcome:'Greet new members and say goodbye.',leveling:'XP, levels and role rewards.',moderation:'Where moderation actions are logged.',utility:'Where /suggest posts end up.',tickets:'Default settings for the ticket system.',panels:'Build ticket panels with buttons and forms.',otickets:'Tickets that are open right now.',board:'Your most active members.',cases:'The latest moderation actions.',announce:'Post a message as Spidey.'};
-const GROUPS=[['',['overview']],['Modules',['automod','welcome','leave','joinroles','autoreact','rroles','invites','leveling','moderation','utility']],['Tickets',['tickets','panels','otickets']],['Insights',['board','inviters','cases']],['Tools',['messages','giveaways','announce']]];
+const TITLES={ai:'Spidey AI',autoreact:'React',rroles:'Reaction roles',giveaways:'Giveaways',invites:'Invite tracker',inviters:'Top inviters',leave:'Leave messages',joinroles:'Join roles',messages:'Messages',overview:'Overview',automod:'AutoMod',welcome:'Welcome',leveling:'Leveling',moderation:'Moderation',utility:'Suggestions',tickets:'Ticket settings',panels:'Ticket panels',otickets:'Open tickets',board:'Leaderboard',cases:'Mod cases',announce:'Announce'};
+const ICON={ai:'✨',autoreact:'\u26a1',rroles:'\ud83c\udff7\ufe0f',giveaways:'\ud83c\udf89',invites:'\ud83d\udce8',inviters:'\ud83c\udfc5',leave:'\ud83d\udeaa',joinroles:'\ud83c\udfad',messages:'\ud83d\udcac',overview:'\ud83c\udfe0',automod:'\ud83d\udee1\ufe0f',welcome:'\ud83d\udc4b',leveling:'\u2b50',moderation:'\ud83d\udd28',utility:'\ud83d\udca1',tickets:'\u2699\ufe0f',panels:'\ud83c\udfab',otickets:'\ud83d\udceb',board:'\ud83c\udfc6',cases:'\ud83d\udccb',announce:'\ud83d\udce3'};
+const DESC={ai:'Chat with Spidey to change settings, build whole servers, or audit your roles and permissions.',autoreact:'React with emojis or reply when a message contains a word or sentence you choose.',rroles:'Let members pick their own roles with buttons, a menu or emoji reactions.',giveaways:'Start giveaways and let members enter with one button.',invites:'See who invited each new member and post it to a channel.',inviters:'The members who brought in the most people.',leave:'Say goodbye when someone leaves the server.',joinroles:'Roles and checks for brand new members.',messages:'Build reusable messages with embeds and buttons, then send them anywhere.',overview:'A quick look at your server and what Spidey is doing in it.',automod:'Rules that keep your chat clean.',welcome:'Greet new members and say goodbye.',leveling:'XP, levels and role rewards.',moderation:'Where moderation actions are logged.',utility:'Where /suggest posts end up.',tickets:'Default settings for the ticket system.',panels:'Build ticket panels with buttons and forms.',otickets:'Tickets that are open right now.',board:'Your most active members.',cases:'The latest moderation actions.',announce:'Post a message as Spidey.'};
+const GROUPS=[['',['overview']],['Assistant',['ai']],['Modules',['automod','welcome','leave','joinroles','autoreact','rroles','invites','leveling','moderation','utility']],['Tickets',['tickets','panels','otickets']],['Insights',['board','inviters','cases']],['Tools',['messages','giveaways','announce']]];
 const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e};
 const when=t=>new Date(t*1000).toLocaleString([], {dateStyle:'medium',timeStyle:'short'});
 function setHL(g){const h=$('hlogo');h.onerror=()=>{h.onerror=null;h.src='/spidey-pfp.jpg?v=2'};h.src=g&&g.icon?`https://cdn.discordapp.com/icons/${g.id}/${g.icon}.png?size=64`:'/spidey-pfp.jpg?v=2'}
@@ -1018,7 +1239,7 @@ async function openGuild(g){
   $('servers').innerHTML='';$('servers').append(spl('Opening '+g.name));
   try{[META,OV]=await Promise.all([api('/api/guilds/'+g.id),api(`/api/guilds/${g.id}/overview`)])}catch(e){alert(e.message);loadServers();return}
   G=g;VAL=clone(META.values);ORIG=clone(META.values);
-  const have=new Set(['overview','autoreact','rroles','giveaways','inviters','messages','panels','otickets','board','cases','announce',...SCHEMA.filter(s=>VAL[s.id]).map(s=>s.id)]);
+  const have=new Set(['overview','ai','autoreact','rroles','giveaways','inviters','messages','panels','otickets','board','cases','announce',...SCHEMA.filter(s=>VAL[s.id]).map(s=>s.id)]);
   TABS=GROUPS.flatMap(([,ids])=>ids.filter(i=>have.has(i)).map(i=>[i,TITLES[i]]));TAB='overview';CTL=null;
   $('picker').classList.add('hide');$('panel').classList.remove('hide');$('title').textContent=g.name;$('fs').classList.add('on');setHL(g);
   const nv=$('nav');nv.innerHTML='';
@@ -1033,7 +1254,7 @@ function renderSpecial(k){
   const list=(rows,empty)=>{if(!rows.length){f.append(el('div','empty',empty));return}const box=el('div','sec');rows.forEach(r=>box.append(r));f.append(box)};
   if(k==='overview'){
     const st=el('div','stats');[['Members',OV.stats.members],['Channels',OV.stats.channels],['Roles',OV.stats.roles],['Bot ping',OV.stats.latency+' ms']].forEach(([a,b])=>{const c=el('div','stat');const bb=el('b','',b);countUp(bb,b);c.append(bb,el('small','',a));st.append(c)});f.append(st);
-    f.append(el('h3','','Quick actions'));const qa=el('div','qa');[['panels','Build a ticket panel','Buttons, forms, categories'],['automod','Tune AutoMod','Spam, links, bad words'],['welcome','Set up welcomes','Messages and auto-roles'],['giveaways','Start a giveaway','Winners are picked for you'],['autoreact','Set up auto reacts','Emoji and replies for words'],['messages','Create a custom message','Embeds and link buttons'],['announce','Send an announcement','Post as Spidey']].filter(([k])=>TABS.some(t=>t[0]===k)).forEach(([k,t,d])=>{const b=el('button');b.append(el('span','',(ICON[k]||'')+' '+t),el('small','',d));b.onclick=()=>switchTab(k);qa.append(b)});f.append(qa);
+    f.append(el('h3','','Quick actions'));const qa=el('div','qa');[['ai','Ask Spidey AI','Build a server, audit permissions, change settings'],['panels','Build a ticket panel','Buttons, forms, categories'],['automod','Tune AutoMod','Spam, links, bad words'],['welcome','Set up welcomes','Messages and auto-roles'],['giveaways','Start a giveaway','Winners are picked for you'],['autoreact','Set up auto reacts','Emoji and replies for words'],['messages','Create a custom message','Embeds and link buttons'],['announce','Send an announcement','Post as Spidey']].filter(([k])=>TABS.some(t=>t[0]===k)).forEach(([k,t,d])=>{const b=el('button');b.append(el('span','',(ICON[k]||'')+' '+t),el('small','',d));b.onclick=()=>switchTab(k);qa.append(b)});f.append(qa);
     f.append(el('h3','','What is switched on'));
     list(OV.status.map(([n,txt,on,tab])=>{const r=el('div','row st'),d=el('div'),b=el('button','btn ghost','Configure');d.append(el('label','',n),el('small','',txt));b.onclick=()=>switchTab(tab);r.append(el('span','dot'+(on?' on':'')),d,b);return r}),'');
   }else if(k==='board'){
@@ -1080,7 +1301,7 @@ function field(sec,f){
 }
 function render(){
   document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('on',b.dataset.k===TAB));moveGlide();
-  $('secDesc').textContent=DESC[TAB]||'';$('mtitle').textContent=TITLES[TAB]||'';showGreet();
+  $('secDesc').textContent=DESC[TAB]||'';$('mtitle').textContent=TITLES[TAB]||'';showGreet();$('main').classList.toggle('ai',TAB==='ai');if(TAB==='ai')return renderAI();
   if(!SCHEMA.some(x=>x.id===TAB))return renderSpecial(TAB);
   const s=SCHEMA.find(x=>x.id===TAB);$('secTitle').textContent=TITLES[TAB]||s.title;$('fields').innerHTML='';
   let grp=null,box=null;
@@ -1181,7 +1402,7 @@ function hideBoot(){$('boot').classList.add('gone')}
 $('keep').onchange=()=>{$('dclogin').href='/auth/login?remember='+($('keep').checked?1:0)};
 $('dclogin').onclick=()=>showBoot('Taking you to Discord');
 function moveGlide(){const nv=$('nav');let g=nv.querySelector('.glide');if(!g){g=el('div','glide');nv.prepend(g)}const b=nv.querySelector('button.on');if(!b){g.style.opacity=0;return}g.style.opacity=1;g.style.height=b.offsetHeight+'px';g.style.transform=`translateY(${b.offsetTop}px)`}
-const KW={autoreact:'react auto reply respond emoji trigger keyword word sentence message contains custom server emoji',rroles:'reaction roles button roles self roles dropdown emoji react get role',giveaways:'giveaway prize winner raffle draw reroll',invites:'invite tracker who invited join code',inviters:'invites leaderboard top inviters',leave:'goodbye leave left farewell',joinroles:'auto role join verify account age new members',automod:'spam links invites caps bad words filter punishment',welcome:'greet join leave goodbye autorole embed',leveling:'xp rank level rewards voice',moderation:'log cases ban kick mute',utility:'suggest suggestions',tickets:'ticket category support roles',panels:'ticket panel button form question',otickets:'tickets claimed open',board:'leaderboard top xp',cases:'cases warn ban mute kick history search',announce:'announcement broadcast',messages:'template embed button custom message send'};
+const KW={ai:'ai assistant chat gpt build server template minecraft chill development audit analyse permissions roles channels welcome message automate',autoreact:'react auto reply respond emoji trigger keyword word sentence message contains custom server emoji',rroles:'reaction roles button roles self roles dropdown emoji react get role',giveaways:'giveaway prize winner raffle draw reroll',invites:'invite tracker who invited join code',inviters:'invites leaderboard top inviters',leave:'goodbye leave left farewell',joinroles:'auto role join verify account age new members',automod:'spam links invites caps bad words filter punishment',welcome:'greet join leave goodbye autorole embed',leveling:'xp rank level rewards voice',moderation:'log cases ban kick mute',utility:'suggest suggestions',tickets:'ticket category support roles',panels:'ticket panel button form question',otickets:'tickets claimed open',board:'leaderboard top xp',cases:'cases warn ban mute kick history search',announce:'announcement broadcast',messages:'template embed button custom message send'};
 function fsearch(){const q=$('fsearch').value.trim().toLowerCase(),r=$('fsres');r.innerHTML='';if(!q){r.classList.remove('open');return}
   const hits=TABS.filter(([k,t])=>(t+' '+(KW[k]||'')+' '+(DESC[k]||'')).toLowerCase().includes(q)).slice(0,6);
   if(!hits.length){const d=el('div','empty','No feature found');d.style.padding='14px';r.append(d)}
@@ -1479,6 +1700,291 @@ let tx=0,ty=0;addEventListener('touchstart',e=>{tx=e.touches[0].clientX;ty=e.tou
 addEventListener('touchend',e=>{const dx=e.changedTouches[0].clientX-tx,dy=e.changedTouches[0].clientY-ty;if(dx<-60&&Math.abs(dy)<Math.abs(dx)*.6)drawer(false)},{passive:true});
 const setHH=()=>{const hd=document.querySelector('#app>header');if(hd)document.documentElement.style.setProperty('--hh',hd.offsetHeight+'px')};
 addEventListener('resize',setHH);new ResizeObserver(setHH).observe(document.querySelector('#app>header'));
+/* ================= Spidey AI ================= */
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const AI={ready:true,reason:'',provider:'',mode:'smart',busy:false,msgs:[],col:null,scroll:null,input:null,send:null,sub:null,dot:null};
+const AI_IC={
+  send:'<svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>',
+  hash:'<svg viewBox="0 0 24 24"><path d="M9 4L7 20M17 4l-2 16M4 9h16M3 15h16"/></svg>',
+  voice:'<svg viewBox="0 0 24 24"><path d="M4 10v4h4l5 4V6L8 10H4zM16.5 8.5a5 5 0 010 7"/></svg>',
+  chev:'<svg class="cv" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>',
+  go:'<svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg>'};
+const aiIcon=n=>{const s=document.createElement('span');s.innerHTML=AI_IC[n];return s.firstChild};
+const AI_ACC={public:'Everyone who is allowed in can see and write here',readonly:'Everyone can read it, only staff can write',lobby:'Visible even before someone verifies, read-only',verify:'Where new members verify. Hidden from verified members',staff:'Only staff roles can see this',mods:'Only moderators and admins can see this',admin:'Only administrators can see this',roles:'Only the chosen roles (and staff) can see this'};
+const AI_IDEAS=[['Build',['Build a chill server','Build a Minecraft server with verification','Build a development server']],
+  ['Review',['Analyse all channels, roles and permissions','Which roles have dangerous permissions?','What is switched on in this server?']],
+  ['Configure',['Set a friendly welcome message in the welcome channel','Turn on AutoMod for spam, invites and mass mentions','Create an announcements channel only staff can post in']]];
+
+function aiMd(src){
+  const E=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+  const code=[];let t=E(String(src||''));
+  t=t.replace(/```(?:\w+)?\n?([\s\S]*?)```/g,(_,c)=>{code.push(c.replace(/\n$/,''));return '\u0000'+(code.length-1)+'\u0000'});
+  const inl=s=>s.replace(/`([^`\n]+)`/g,'<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g,'<b>$1</b>')
+    .replace(/(^|[^*\w])\*([^*\n]+)\*/g,'$1<i>$2</i>').replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g,'<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  const out=[];let list=null,para=[];
+  const endPara=()=>{if(para.length){out.push('<p>'+para.map(inl).join('<br>')+'</p>');para=[]}};
+  const endList=()=>{if(list){out.push('</'+list+'>');list=null}};
+  for(const line of t.split('\n')){
+    let m;
+    if((m=/^\s*[-*\u2022]\s+(.*)/.exec(line))){endPara();if(list!=='ul'){endList();out.push('<ul>');list='ul'}out.push('<li>'+inl(m[1])+'</li>');continue}
+    if((m=/^\s*\d+[.)]\s+(.*)/.exec(line))){endPara();if(list!=='ol'){endList();out.push('<ol>');list='ol'}out.push('<li>'+inl(m[1])+'</li>');continue}
+    endList();
+    if((m=/^#{1,4}\s+(.*)/.exec(line))){endPara();out.push('<h4>'+inl(m[1])+'</h4>');continue}
+    if(!line.trim()){endPara();continue}
+    para.push(line);
+  }
+  endPara();endList();
+  return out.join('').replace(/\u0000(\d+)\u0000/g,(_,i)=>'<pre><code>'+code[i]+'</code></pre>');
+}
+
+async function refreshGuild(){
+  try{const [m,o]=await Promise.all([api('/api/guilds/'+G.id),api(`/api/guilds/${G.id}/overview`)]);META=m;OV=o;VAL=clone(m.values);ORIG=clone(m.values)}catch(e){}
+}
+
+async function aiJob(jid,h){
+  let since=0;
+  for(;;){
+    let r,j;
+    try{r=await fetch(`/api/guilds/${G.id}/ai/jobs/${jid}?since=${since}`);j=await r.json().catch(()=>({}))}catch(e){await sleep(1200);continue}
+    if(r.status===401){location.reload();return {status:'error',result:{error:'Logged out'}}}
+    if(!r.ok)return {status:'error',result:{error:j.error||'Lost track of that job. Reload the page to see what happened.'}};
+    since=j.next;(j.events||[]).forEach(e=>h.onEvent&&h.onEvent(e));h.onTick&&h.onTick(j);
+    if(j.status!=='running')return j;
+    await sleep(550);
+  }
+}
+
+const aiNear=()=>{const s=AI.scroll;return s.scrollHeight-s.scrollTop-s.clientHeight<160};
+const aiReveal=el_=>{requestAnimationFrame(()=>{const s=AI.scroll;if(el_.offsetHeight>s.clientHeight*.7)s.scrollTo({top:el_.offsetTop-s.offsetTop-8,behavior:'smooth'});else aiEnd(true)})};
+const aiEnd=(force)=>{if(force||aiNear())requestAnimationFrame(()=>{AI.scroll.scrollTo({top:AI.scroll.scrollHeight,behavior:'smooth'})})};
+
+async function renderAI(){
+  CTL=null;PREV=null;touch();
+  const f=$('fields');f.innerHTML='';
+  const root=el('div','aiw');f.append(root);
+  root.innerHTML='<div class="ai-head"><div class="ai-id"><span class="ai-av"><img src="/spidey-pfp.jpg?v=2" alt=""><i class="ai-dot"></i></span><div><b>Spidey AI</b><small></small></div></div>'
+   +'<div class="ai-tools"><div class="seg" role="group" aria-label="When should I ask first?"><button type="button" data-m="smart" title="Simple changes happen right away. Anything risky waits for your OK.">Smart</button><button type="button" data-m="ask" title="Every change waits for your OK.">Ask first</button></div><button type="button" class="btn ghost sm" id="aiNew">New chat</button></div></div>'
+   +'<div class="ai-scroll"><div class="ai-col" aria-live="polite"></div></div>'
+   +'<div class="ai-comp"><div class="ai-box"><textarea rows="1" maxlength="2000" aria-label="Message Spidey AI" placeholder="Ask me to change a setting, build a server or audit your permissions"></textarea><button type="button" class="ai-send" aria-label="Send"></button></div><small class="ai-hint">Enter to send, Shift+Enter for a new line. I ask before anything risky and every change can be undone.</small></div>';
+  AI.col=root.querySelector('.ai-col');AI.scroll=root.querySelector('.ai-scroll');AI.input=root.querySelector('textarea');AI.send=root.querySelector('.ai-send');
+  AI.sub=root.querySelector('.ai-id small');AI.dot=root.querySelector('.ai-dot');AI.send.append(aiIcon('send'));
+  const grow=()=>{AI.input.style.height='auto';AI.input.style.height=Math.max(38,Math.min(160,AI.input.scrollHeight))+'px'};
+  AI.input.oninput=()=>{grow();aiComposer()};
+  AI.input.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();aiSubmit()}};
+  AI.send.onclick=aiSubmit;
+  root.querySelectorAll('.seg button').forEach(b=>b.onclick=async()=>{
+    if(AI.mode===b.dataset.m)return;const old=AI.mode;AI.mode=b.dataset.m;aiMode();
+    try{await api(`/api/guilds/${G.id}/ai/mode`,PJ('POST',{mode:AI.mode}))}catch(e){AI.mode=old;aiMode()}});
+  root.querySelector('#aiNew').onclick=async()=>{
+    if(AI.busy)return;if(AI.msgs.length&&!confirm('Start a new chat? Pending proposals will be dismissed.'))return;
+    try{await api(`/api/guilds/${G.id}/ai/reset`,PJ('POST',{}))}catch(e){alert(e.message);return}
+    AI.msgs=[];aiPaint()};
+  let st;
+  try{st=await api(`/api/guilds/${G.id}/ai`)}catch(e){root.append(el('div','aerr',e.message));return}
+  if(TAB!=='ai')return;
+  Object.assign(AI,{ready:st.ready,reason:st.reason||'',provider:st.provider||'',mode:st.mode,msgs:st.messages});
+  aiMode();aiPaint();aiComposer();
+  if(st.running)aiResume(st.running);
+  else AI.input.focus({preventScroll:true});
+}
+
+function aiMode(){
+  document.querySelectorAll('.aiw .seg button').forEach(b=>{b.classList.toggle('on',b.dataset.m===AI.mode);b.setAttribute('aria-pressed',b.dataset.m===AI.mode)});
+  if(AI.sub)AI.sub.textContent=AI.ready?(AI.provider?'Connected to '+AI.provider:'Ready'):'Not set up yet';
+  if(AI.dot)AI.dot.classList.toggle('off',!AI.ready);
+}
+function aiComposer(){
+  if(!AI.input)return;const off=!AI.ready||AI.busy;
+  AI.input.disabled=!AI.ready;AI.send.disabled=off||!AI.input.value.trim();
+  const small=matchMedia('(max-width:820px)').matches;AI.input.placeholder=!AI.ready?'Add an AI key to start chatting':AI.busy?'Spidey is working on it':small?'Message Spidey AI':'Ask me to change a setting, build a server or audit your permissions';
+}
+
+function aiPaint(){
+  AI.col.innerHTML='';
+  if(!AI.ready){const o=el('div','ai-off');o.append(el('b','','The AI isn\u2019t set up yet. '),document.createTextNode(AI.reason));AI.col.append(o)}
+  if(!AI.msgs.length){AI.col.append(aiEmpty());return}
+  AI.msgs.forEach(m=>AI.col.append(m.role==='user'?aiUser(m.text):aiAssistant(m)));
+  aiEnd(true);
+}
+function aiEmpty(){
+  const w=el('div','ai-empty'),h=el('h1');h.append('What should we do in ',el('em','',G.name),'?');
+  w.append(h,el('p','','I can read your server, change any dashboard setting, build a whole server with roles and permissions, and audit what you already have. I ask before anything risky, and every change can be undone.'));
+  const g=el('div','ai-ideas');
+  AI_IDEAS.forEach(([t,items])=>{const c=el('div');c.append(el('h5','',t));items.forEach(x=>{const b=el('button','idea');b.type='button';b.append(el('span','',x),aiIcon('go'));b.onclick=()=>aiSubmit(x);c.append(b)});g.append(c)});
+  w.append(g);return w;
+}
+const aiUser=t=>el('div','ai-u',t);
+function aiAvatar(){const i=el('img','am-av');i.src='/spidey-pfp.jpg?v=2';i.alt='';return i}
+function aiAssistant(m){
+  const w=el('div','am');w.append(aiAvatar());
+  if(m.steps&&m.steps.length){const d=el('details','steps'),s=el('summary','',`Looked at ${m.steps.length} thing${m.steps.length>1?'s':''}`),u=el('ul');m.steps.forEach(x=>u.append(el('li','',x)));d.append(s,u);w.append(d)}
+  if(m.text){const t=el('div','am-text');t.innerHTML=aiMd(m.text);w.append(t)}
+  (m.cards||[]).forEach(c=>w.append(aiCard(c)));
+  return w;
+}
+function aiLive(){
+  const w=el('div','am live');w.append(aiAvatar());
+  const now=el('div','live-now'),lab=el('span','','Thinking'),dots=el('span','ai-dots');dots.innerHTML='<i></i><i></i><i></i>';now.append(lab,dots);
+  const steps=el('div','live-steps');w.append(now,steps);let active=null;
+  const chip=(txt,cls)=>{if(active){active.className='chip ok'}const c=el('span','chip '+cls,txt);steps.append(c);active=cls==='go'?c:null;aiEnd()};
+  return {el:w,event(ev){
+    if(ev.k==='think'){lab.textContent=ev.t;if(active){active.className='chip ok';active=null}}
+    else if(ev.k==='read'||ev.k==='write'||ev.k==='plan')chip(ev.t,'go');
+    else if(ev.k==='warn'){lab.textContent='Adjusting'}},
+    done(){if(active)active.className='chip ok'}};
+}
+
+async function aiSubmit(text){
+  text=(text!==undefined&&typeof text==='string'?text:AI.input.value).trim();
+  if(!text||AI.busy||!AI.ready)return;
+  if(!AI.msgs.length)AI.col.innerHTML='';
+  AI.input.value='';AI.input.style.height='38px';AI.busy=true;aiComposer();
+  AI.msgs.push({role:'user',text});AI.col.append(aiUser(text));
+  const live=aiLive();AI.col.append(live.el);aiEnd(true);
+  let jid;
+  try{jid=(await api(`/api/guilds/${G.id}/ai/chat`,PJ('POST',{message:text}))).job}
+  catch(e){live.el.remove();AI.col.append(el('div','aerr',e.message));AI.busy=false;aiComposer();return}
+  await aiFinishChat(jid,live);
+}
+async function aiResume(jid){AI.busy=true;aiComposer();const live=aiLive();AI.col.append(live.el);aiEnd(true);await aiFinishChat(jid,live)}
+async function aiFinishChat(jid,live){
+  const res=await aiJob(jid,{onEvent:e=>live.event(e)});
+  live.done();live.el.remove();
+  if(res.status==='done'&&res.result&&res.result.message){
+    const m=res.result.message;AI.msgs.push(m);const node=aiAssistant(m);AI.col.append(node);aiReveal(node);
+    if((m.cards||[]).some(c=>c.auto))refreshGuild();
+  }else{const e=el('div','aerr',(res.result&&res.result.error)||'Something went wrong.');AI.col.append(e);aiEnd(true)}
+  AI.busy=false;aiComposer();
+}
+
+/* ---------- cards ---------- */
+const aiCard=c=>c.kind==='build'&&c.preview?bpCard(c):actCard(c);
+const AI_STATUS={done:['ok','Applied'],pending:['wait','Needs your OK'],dismissed:['dim','Dismissed'],undone:['dim','Undone'],superseded:['dim','Replaced'],failed:['bad','Couldn\u2019t apply'],running:['wait','Working']};
+
+function runUI(host){
+  host.innerHTML='';const w=el('div','bp-run'),top=el('div','run-top'),txt=el('span','','Starting'),pct=el('b','','0%'),bar=el('div','pbar'),fill=el('i'),log=el('div','log');
+  bar.append(fill);top.append(txt,pct);w.append(top,bar,log);host.append(w);
+  const ICO={create:'+',delete:'\u00d7',reuse:'\u21bb',post:'\u270e',setting:'\u2699',warn:'!',step:'\u00b7'};
+  return {
+    event(e){const d=el('div',e.k),i=el('i','',ICO[e.k]||'\u00b7');d.append(i,document.createTextNode(e.t));log.append(d);log.scrollTop=log.scrollHeight},
+    tick(j){if(j.total){const p=Math.min(100,Math.round(j.done/j.total*100));fill.style.width=Math.max(2,p)+'%';pct.textContent=p+'%'}if(j.text)txt.textContent=j.text},
+    finish(){fill.style.width='100%';pct.textContent='100%'}};
+}
+async function aiRun(c,node,path,body,after){
+  if(AI.busy)return;AI.busy=true;aiComposer();
+  const foot=node.querySelector('.card-f,.bp-foot'),det=node.querySelector('.bp-detail');
+  const host=el('div');if(foot)foot.replaceWith(host);else node.append(host);
+  if(det&&c.kind==='build')det.classList.add('hide');
+  node.querySelectorAll('.bp-warn,.bp-res').forEach(x=>x.classList.add('hide'));
+  const ui=runUI(host);
+  let jid;
+  try{jid=(await api(`/api/guilds/${G.id}/ai/cards/${c.id}/${path}`,PJ('POST',body||{}))).job}
+  catch(e){AI.busy=false;aiComposer();node.replaceWith(aiCard(c));alert(e.message);return}
+  const res=await aiJob(jid,{onEvent:ui.event,onTick:ui.tick});
+  ui.finish();await sleep(350);
+  AI.busy=false;aiComposer();
+  if(res.status==='done'&&res.result&&res.result.card){node.replaceWith(aiCard(res.result.card));if(res.result.refresh)refreshGuild();aiEnd()}
+  else{node.replaceWith(aiCard(c));const e=el('div','aerr',(res.result&&res.result.error)||'Something went wrong.');node.parentNode&&node.parentNode.append(e)}
+}
+async function aiDismiss(c,node){
+  try{await api(`/api/guilds/${G.id}/ai/cards/${c.id}/dismiss`,PJ('POST',{}))}catch(e){alert(e.message);return}
+  c.status='dismissed';node.replaceWith(aiCard(c));
+}
+
+function actCard(c){
+  const n=el('div','card'),[cls,lab]=AI_STATUS[c.status]||['dim',c.status],h=el('div','card-h');
+  const title=c.status==='pending'?(c.items.length>1?`${c.items.length} changes are waiting`:'A change is waiting'):(c.items.length>1?`${c.items.length} changes`:'Change');
+  h.append(el('span','grow',title),el('span','badge '+cls,lab));n.append(h);
+  const u=el('ul','it');
+  if(c.status==='pending'||!(c.results||[]).length)c.items.forEach(i=>{const l=el('li'),m=el('span','mk '+(c.status==='pending'?'wait':'ok'),c.status==='pending'?'\u2022':'\u2713');l.append(m,el('span','',i.text));if(c.status==='pending'&&i.risk!=='safe')l.append(el('span','badge wait rk','Asks first'));u.append(l)});
+  else c.results.forEach(r=>{const l=el('li');l.append(el('span','mk '+(r.ok?'ok':'no'),r.ok?'\u2713':'!'),el('span','',r.text));u.append(l)});
+  n.append(u);
+  if(c.status==='pending'){const f=el('div','card-f'),no=el('button','btn ghost sm','Dismiss'),go=el('button','btn pri sm',c.items.length>1?'Apply all':'Apply');no.type=go.type='button';
+    no.onclick=()=>aiDismiss(c,n);go.onclick=()=>aiRun(c,n,'apply',{});f.append(no,go);n.append(f)}
+  else if(c.undoable){const f=el('div','card-f'),b=el('button','btn ghost sm','Undo');b.type='button';b.onclick=()=>aiRun(c,n,'undo',{});f.append(b);n.append(f)}
+  return n;
+}
+
+/* ---------- blueprint card ---------- */
+const bpIc=t=>{const i=aiIcon(t==='voice'?'voice':'hash');return i};
+function bpPill(a,l){const p=el('span','pill a-'+a,l);p.title=AI_ACC[a]||'';return p}
+function bpStructure(pv){
+  const w=el('div');w.append(el('p','bp-note','Click a category to fold it. The coloured tag shows who can use each place.'));
+  pv.categories.forEach(c=>{
+    const cat=el('div','bp-cat'),h=el('button','bp-ch');h.type='button';h.setAttribute('aria-expanded','true');
+    h.append(aiIcon('chev'),el('b','',c.name),bpPill(c.access,c.access_label),el('small','',String(c.channels.length)));
+    const list=el('div','bp-list');
+    c.channels.forEach(ch=>{const r=el('div','bp-row');r.append(bpIc(ch.type),el('span','nm',ch.name));
+      if(ch.topic)r.append(el('span','tp',ch.topic));else r.append(el('span','sp'));
+      if(ch.posts)r.append(el('span','pill','posts a message'));if(ch.exists)r.append(el('span','pill','already exists'));
+      r.append(bpPill(ch.access,ch.access_label));list.append(r)});
+    if(!c.channels.length)list.append(el('div','bp-note','Empty category'));
+    h.onclick=()=>{const s=cat.classList.toggle('shut');h.setAttribute('aria-expanded',String(!s))};
+    cat.append(h,list);w.append(cat)});
+  return w;
+}
+function bpMatrix(pv){
+  const w=el('div'),leg=el('div','mx-leg'),mk=(c,t)=>{const s=el('span'),td=el('span','c'+c);td.append(el('i','cell'));s.append(td,t);return s};
+  leg.append(mk(2,'Can chat or speak'),mk(1,'Can only read or listen'),mk(0,'Can\u2019t see it'));w.append(leg);
+  const box=el('div','bp-mx'),t=el('table'),hd=el('thead'),hr=el('tr');hr.append(el('th','rn','Channel'));
+  pv.columns.forEach(c=>{const th=el('th'),d=el('div','col-h'),bar=el('i');bar.style.background=c.color;d.append(bar,el('span','',c.label),el('small','',c.sub));th.append(d);hr.append(th)});
+  hd.append(hr);t.append(hd);const tb=el('tbody');
+  const cells=(r,a)=>a.forEach(v=>{const td=el('td','c'+v);td.title=['Can\u2019t see it','Can only read or listen','Can chat or speak'][v];td.append(el('i','cell'));r.append(td)});
+  pv.categories.forEach(c=>{const r=el('tr','cat'),th=el('th','rn',c.name);r.append(th);cells(r,c.cells);tb.append(r);
+    c.channels.forEach(ch=>{const r2=el('tr'),th2=el('th','rn',(ch.type==='voice'?'\ud83d\udd0a ':'# ')+ch.name);th2.title=ch.name;r2.append(th2);cells(r2,ch.cells);tb.append(r2)})});
+  t.append(tb);box.append(t);w.append(box);
+  w.append(el('p','bp-note','Worked out with Discord\u2019s own permission rules from the settings above, so what you see here is what each role will get. Hidden also means they can\u2019t see it in the channel list.'));
+  w.lastChild.style.marginTop='10px';return w;
+}
+const TIER={admin:'Administrator',mod:'Moderator',helper:'Helper',member:'Member',bot:'Bot',muted:'Muted',cosmetic:'Badge'};
+function bpRoles(pv){
+  const w=el('div','bp-roles');w.append(el('p','bp-note','Listed from highest to lowest. They go right under my own role.'));
+  pv.roles.forEach(r=>{const d=el('div','rr'),sw=el('i','sw8');sw.style.background=r.color||'#5a4a4f';d.append(sw,el('b','',r.name));
+    r.perms.forEach(p=>d.append(el('span','perm',p)));
+    if(r.hoist)d.append(el('span','pill','shown separately'));if(r.exists)d.append(el('span','pill','already exists'));
+    d.append(el('span','tier',TIER[r.tier]+(r.perm_count&&r.tier!=='admin'?` \u00b7 ${r.perm_count} permissions`:'')));w.append(d)});
+  return w;
+}
+function bpSettings(pv){
+  const w=el('div');
+  if(!pv.settings.length){w.append(el('p','bp-note','Nothing in the dashboard will be changed.'));return w}
+  w.append(el('p','bp-note','After building, I also set these up for you. You can change any of them in the dashboard afterwards.'));
+  const u=el('ul','bp-set');pv.settings.forEach(s=>{const l=el('li');l.append(el('b','',s.section==='extra'?'Also':s.section),el('span','',s.text));u.append(l)});w.append(u);return w;
+}
+function bpCard(c){
+  const pv=c.preview,n=el('div','card bp'),pending=c.status==='pending',[cls,lab0]=AI_STATUS[c.status]||['dim',c.status],lab=c.status==='done'?'Built':lab0;
+  const top=el('div','bp-top'),tl=el('div'),h3=el('h3','',pv.title);tl.append(el('small','','Server blueprint'),h3);
+  if(!pending)h3.append(el('span','badge '+cls,lab));
+  const nums=el('div','bp-nums');[[pv.counts.roles,'roles'],[pv.counts.categories,'categories'],[pv.counts.text,'text'],[pv.counts.voice,'voice']].forEach(([a,b])=>{const d=el('div');d.append(el('b','',a),el('span','',b));nums.append(d)});
+  top.append(tl,nums);n.append(top);
+  if(pending)(pv.warnings||[]).forEach(w=>n.append(el('div','bp-warn',w)));
+  (c.results||[]).forEach(r=>n.append(el('div','bp-res'+(/problem|couldn|failed/i.test(r.text)||!r.ok?' bad':''),r.text)));
+  const det=el('div','bp-detail'),tabs=el('div','bp-tabs'),body=el('div','bp-body');tabs.setAttribute('role','tablist');
+  const defs=[['Structure',bpStructure],['Permissions',bpMatrix],['Roles',bpRoles],['Dashboard',bpSettings]],built={};
+  const show=i=>{[...tabs.children].forEach((b,j)=>{b.classList.toggle('on',i===j);b.setAttribute('aria-selected',String(i===j))});body.innerHTML='';built[i]=built[i]||defs[i][1](pv);body.append(built[i])};
+  defs.forEach(([t],i)=>{const b=el('button','',t);b.type='button';b.setAttribute('role','tab');b.onclick=()=>show(i);tabs.append(b)});
+  det.append(tabs,body);n.append(det);show(0);
+  if(pending){
+    const f=el('div','bp-foot'),acts=el('div','bp-acts'),no=el('button','btn ghost','Cancel'),go=el('button','btn pri','Build it');no.type=go.type='button';
+    let wipe=false,armed=false,timer=null;
+    if(pv.existing&&(pv.existing.channels||pv.existing.roles)){
+      const lb=el('label','wipe'),sw=el('div','sw'),ck=el('input');ck.type='checkbox';ck.setAttribute('role','switch');sw.append(ck,el('span'));
+      lb.append(sw,el('span','',`Start fresh: delete the ${pv.existing.channels} existing channels and ${pv.existing.roles} roles first`));
+      ck.onchange=()=>{wipe=ck.checked;armed=false;clearTimeout(timer);lb.classList.toggle('on',wipe);go.classList.toggle('dng',wipe);go.className=wipe?'btn dng':'btn pri';go.textContent=wipe?'Delete and build':'Build it'};
+      f.append(lb);
+    }
+    no.onclick=()=>aiDismiss(c,n);
+    go.onclick=()=>{if(wipe&&!armed){armed=true;go.textContent='Click again to delete everything';timer=setTimeout(()=>{armed=false;go.textContent='Delete and build'},5000);return}aiRun(c,n,'apply',{wipe})};
+    acts.append(no,go);f.append(acts);n.append(f);
+    n.append(el('div','bp-res','Want it different? Just say so, for example \u201cadd a music category\u201d or \u201cmake the staff area admins only\u201d, and I\u2019ll update this.'));
+  }else{
+    det.classList.add('hide');const f=el('div','bp-foot'),acts=el('div','bp-acts'),sh=el('button','btn ghost sm','Show blueprint');sh.type='button';
+    sh.onclick=()=>{const hid=det.classList.toggle('hide');sh.textContent=hid?'Show blueprint':'Hide blueprint'};acts.append(sh);
+    if(c.undoable){const u=el('button','btn ghost sm','Undo build');u.type='button';u.onclick=()=>aiRun(c,n,'undo',{});acts.append(u)}
+    f.append(acts);n.append(f);
+  }
+  return n;
+}
 showBoot('Waking Spidey up');init0().catch(()=>{}).finally(()=>setTimeout(hideBoot,300));
 </script></body></html>
 '''
