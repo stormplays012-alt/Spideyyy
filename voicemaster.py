@@ -181,26 +181,43 @@ def panel_embed(owner: discord.Member, room: dict = None, channel=None,
     e = web_embed(
         "Web Control Panel",
         "Run your web from the two menus below. 🕷️\n"
-        "⚙️ **Room Settings** • rename, limit, status, bitrate, region, invite, reset\n"
-        "🔐 **Privacy & Members** • lock, hide, permit, reject, kick, transfer\n"
         "*Only the owner can change things • anyone can use Info.*",
         color,
     )
     e.set_author(name=f"{owner.display_name}'s Web", icon_url=owner.display_avatar.url)
     e.set_thumbnail(url=owner.display_avatar.url)
+
+    # ---- overview (3 per row on desktop)
+    audio = f"{kbps} kbps • {REGION_NAMES.get(region, region.title())}"
+    created = f"<t:{int(channel.created_at.timestamp())}:R>" if channel is not None else "just now"
     e.add_field(name="👑 Owner", value=f"{owner.mention}{'' if present else ' • *away*'}", inline=True)
     e.add_field(name="🔐 Access", value="🔒 Locked" if locked else "🔓 Open", inline=True)
     e.add_field(name="👁️ Visibility", value="👻 Hidden" if hidden else "👁️ Visible", inline=True)
     e.add_field(name="👥 Capacity", value=f"{count}/{limit}" if limit else f"{count} • unlimited", inline=True)
-    e.add_field(name="🎚️ Bitrate", value=f"{kbps} kbps", inline=True)
-    e.add_field(name="🌍 Region", value=REGION_NAMES.get(region, region.title()), inline=True)
-    def _short(ids):
-        shown = ", ".join(f"<@{i}>" for i in ids[:3])
-        return shown + (f" +{len(ids) - 3}" if len(ids) > 3 else "") if ids else "—"
-    e.add_field(name="✅ Permitted", value=_short(st["permitted"]), inline=True)
-    e.add_field(name="🚫 Blocked", value=_short(st["rejected"]), inline=True)
-    created = f"<t:{int(channel.created_at.timestamp())}:R>" if channel is not None else "just now"
+    e.add_field(name="🎚️ Audio", value=audio, inline=True)
     e.add_field(name="🕐 Created", value=created, inline=True)
+
+    # ---- section 1: who is in the web right now
+    def _short(ids):
+        shown = ", ".join(f"<@{i}>" for i in ids[:4])
+        return shown + (f" +{len(ids) - 4}" if len(ids) > 4 else "") if ids else "—"
+    if members:
+        inside = " • ".join(m.mention for m in members[:8])
+        if len(members) > 8:
+            inside += f" • +{len(members) - 8} more"
+    else:
+        inside = "*nobody inside*"
+    e.add_field(name=f"🕷️ In the web ({len(members)})", value=inside[:1024], inline=False)
+
+    # ---- section 2: guest list and block list
+    e.add_field(
+        name="🎟️ Guest & block lists",
+        value=f"✅ **Permitted** ({len(st['permitted'])}) {_short(st['permitted'])}\n"
+              f"🚫 **Blocked** ({len(st['rejected'])}) {_short(st['rejected'])}",
+        inline=False,
+    )
+
+    # ---- status + banner
     e.add_field(name="🎙️ Status", value=(st["status"] or "—")[:100], inline=False)
     e.set_image(url=f"attachment://{BANNER_NAME}")
     e.set_footer(text=f"🕸️ Spidey • {channel.name}" if channel is not None else "🕸️ Spidey • Your friendly neighborhood bot")
