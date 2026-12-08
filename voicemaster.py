@@ -9,7 +9,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from theme import web_embed, RED, BLUE, DARK, report_ui_error
-from vm_banner import banner_file, BANNER_NAME
+from vm_banner import spiders_file
 
 DATA_FILE = "voicemaster.json"
 
