@@ -160,51 +160,41 @@ def build_overwrites(guild: discord.Guild, owner: discord.Member, state: dict):
     return ow
 
 
-def panel_embed(owner: discord.Member, room: dict = None, channel=None,
-                present: bool = None, count: int = None) -> discord.Embed:
-    """Live control-panel embed. Reads the room's current state so it can be refreshed after every change."""
+def panel_text(owner: discord.Member, room: dict = None, channel=None,
+               present: bool = None, count: int = None) -> str:
+    """Live control-panel text. Reads the room's current state so it can be refreshed after every change."""
     st = (room or {}).get("state") or DEFAULT_STATE
-    locked, hidden = st["locked"], st["hidden"]
-    color = RED if locked else (DARK if hidden else BLUE)     # red = locked, grey = hidden, blue = open
-
     members = list(channel.members) if channel is not None else []
     if present is None:
         present = owner in members
     if count is None:
         count = len(members)
     limit = st["limit"]
-
     kbps = (channel.bitrate // 1000) if channel is not None else 64
-    region = (getattr(channel, "rtc_region", None) if channel is not None else None) or "auto"
-    region = str(region)
+    region = str((getattr(channel, "rtc_region", None) if channel is not None else None) or "auto")
 
-    e = web_embed(
-        "Web Control Panel",
-        "Run your web from the two menus below. 🕷️\n"
-        "⚙️ **Room Settings** • rename, limit, status, bitrate, region, invite, reset\n"
-        "🔐 **Privacy & Members** • lock, hide, permit, reject, kick, transfer\n"
-        "*Only the owner can change things • anyone can use Info.*",
-        color,
-    )
-    e.set_author(name=f"{owner.display_name}'s Web", icon_url=owner.display_avatar.url)
-    e.set_thumbnail(url=owner.display_avatar.url)
-    e.add_field(name="👑 Owner", value=f"{owner.mention}{'' if present else ' • *away*'}", inline=True)
-    e.add_field(name="🔐 Access", value="🔒 Locked" if locked else "🔓 Open", inline=True)
-    e.add_field(name="👁️ Visibility", value="👻 Hidden" if hidden else "👁️ Visible", inline=True)
-    e.add_field(name="👥 Capacity", value=f"{count}/{limit}" if limit else f"{count} • unlimited", inline=True)
-    e.add_field(name="🎚️ Bitrate", value=f"{kbps} kbps", inline=True)
-    e.add_field(name="🌍 Region", value=REGION_NAMES.get(region, region.title()), inline=True)
     def _short(ids):
+        if not ids:
+            return "none"
         shown = ", ".join(f"<@{i}>" for i in ids[:3])
-        return shown + (f" +{len(ids) - 3}" if len(ids) > 3 else "") if ids else "—"
-    e.add_field(name="✅ Permitted", value=_short(st["permitted"]), inline=True)
-    e.add_field(name="🚫 Blocked", value=_short(st["rejected"]), inline=True)
+        return shown + (f" +{len(ids) - 3}" if len(ids) > 3 else "")
+
     created = f"<t:{int(channel.created_at.timestamp())}:R>" if channel is not None else "just now"
-    e.add_field(name="🕐 Created", value=created, inline=True)
-    e.add_field(name="🎙️ Status", value=(st["status"] or "—")[:100], inline=False)
-    e.set_image(url=f"attachment://{BANNER_NAME}")
-    e.set_footer(text=f"🕸️ Spidey • {channel.name}" if channel is not None else "🕸️ Spidey • Your friendly neighborhood bot")
-    return e
+    status = discord.utils.escape_mentions((st["status"] or "none")[:100])
+    lines = [
+        f"## 🕷️ {owner.mention}'s Web",
+        "Run your web from the two menus below. *Only the owner can change things.*",
+        "",
+        f"👑 **Owner** {owner.mention}{'' if present else ' *(away)*'}  •  "
+        f"🔐 **Access** {'Locked' if st['locked'] else 'Open'}  •  "
+        f"👁️ **Visibility** {'Hidden' if st['hidden'] else 'Visible'}",
+        f"👥 **Capacity** {f'{count}/{limit}' if limit else f'{count} / unlimited'}  •  "
+        f"🎚️ **Bitrate** {kbps} kbps  •  🌍 **Region** {REGION_NAMES.get(region, region.title())}",
+        f"✅ **Permitted** {_short(st['permitted'])}  •  🚫 **Blocked** {_short(st['rejected'])}",
+        f"🎙️ **Status** {status}",
+        f"-# 🕸️ Spidey • Created {created}",
+    ]
+    return "\n".join(lines)
 
 
 # ------------------------------------------------------------------ modals
@@ -585,30 +575,83 @@ class LegacyControlPanel(_PanelBase):
         await run_action(interaction, select.values[0])
 
 
-class ControlPanel(_PanelBase):
-    """Two-dropdown panel: Room Settings + Privacy & Members. Pass the room state for live labels."""
+SETTINGS_OPTIONS = [
+    discord.SelectOption(label="Rename Room", emoji="📝", value="rename",
+                         description="Change the room's name"),
+    discord.SelectOption(label="Member Limit", emoji="👥", value="limit",
+                         description="Set how many people can join (0 = unlimited)"),
+    discord.SelectOption(label="Room Status", emoji="🎙️", value="status",
+                         description="Show a short status under the channel name"),
+    discord.SelectOption(label="Bitrate", emoji="🎚️", value="bitrate",
+                         description="Change the audio quality"),
+    discord.SelectOption(label="Voice Region", emoji="🌍", value="region",
+                         description="Pick the closest voice server for less lag"),
+    discord.SelectOption(label="Invite Link", emoji="🔗", value="invite",
+                         description="Create a 1-hour invite straight to this room"),
+    discord.SelectOption(label="Reset Room", emoji="♻️", value="reset",
+                         description="Restore every setting to default"),
+]
+MEMBER_OPTIONS = [
+    discord.SelectOption(label="Lock Room", emoji="🔒", value="lock",
+                         description="Stop new people from joining"),
+    discord.SelectOption(label="Hide Room", emoji="👻", value="hide",
+                         description="Hide the room from everyone else"),
+    discord.SelectOption(label="Permit Member", emoji="✅", value="permit",
+                         description="Let someone in even when locked or hidden"),
+    discord.SelectOption(label="Reject Member", emoji="🚫", value="reject",
+                         description="Block someone from joining or seeing the room"),
+    discord.SelectOption(label="Kick Member", emoji="🥾", value="kick",
+                         description="Remove someone from the room right now"),
+    discord.SelectOption(label="Clear Lists", emoji="🧹", value="clear",
+                         description="Empty the permit and block lists"),
+    discord.SelectOption(label="Transfer Ownership", emoji="👑", value="transfer",
+                         description="Hand the room over to someone inside"),
+    discord.SelectOption(label="Claim Room", emoji="🕷️", value="claim",
+                         description="Only works after the owner has left"),
+    discord.SelectOption(label="Room Information", emoji="ℹ️", value="info",
+                         description="See every setting (anyone can use this)"),
+]
 
-    def __init__(self, state: dict = None, owner_present: bool = True):
+
+class ControlPanel(discord.ui.LayoutView):
+    """Components V2 panel: animated spider banner on top, live details, then the two dropdowns."""
+
+    on_error = _PanelBase.on_error
+    interaction_check = _PanelBase.interaction_check
+
+    def __init__(self, state: dict = None, owner_present: bool = True, *,
+                 text: str = "🕷️ Web Control Panel", banner: bool = True):
         super().__init__(timeout=None)
-        # options are shared between instances by discord.py, so copy before editing labels
-        self.members_menu.options = [
-            discord.SelectOption(label=o.label, value=o.value, emoji=o.emoji, description=o.description)
-            for o in self.members_menu.options
-        ]
-        if state is None:
-            return
-        for o in self.members_menu.options:
-            if o.value == "lock":
-                o.label = "Unlock Room" if state["locked"] else "Lock Room"
-                o.description = ("Currently locked - let everyone join again" if state["locked"]
-                                 else "Stop new people from joining")
-            elif o.value == "hide":
-                o.label = "Show Room" if state["hidden"] else "Hide Room"
-                o.description = ("Currently hidden - make it visible again" if state["hidden"]
-                                 else "Hide the room from everyone else")
-            elif o.value == "claim":
-                o.description = ("Owner is away - take over this room!" if not owner_present
-                                 else "Only works after the owner has left")
+
+        members = []
+        for o in MEMBER_OPTIONS:
+            label, desc = o.label, o.description
+            if state is not None:
+                if o.value == "lock" and state["locked"]:
+                    label, desc = "Unlock Room", "Currently locked - let everyone join again"
+                elif o.value == "hide" and state["hidden"]:
+                    label, desc = "Show Room", "Currently hidden - make it visible again"
+                elif o.value == "claim" and not owner_present:
+                    desc = "Owner is away - take over this room!"
+            members.append(discord.SelectOption(label=label, value=o.value, emoji=o.emoji, description=desc))
+
+        box = discord.ui.Container(accent_colour=RED)
+        if banner:
+            box.add_item(discord.ui.MediaGallery(discord.MediaGalleryItem(f"attachment://{BANNER_NAME}")))
+        box.add_item(discord.ui.TextDisplay(text))
+        for custom_id, placeholder, options in (
+                ("vm:settings", "⚙️ Room Settings...", list(SETTINGS_OPTIONS)),
+                ("vm:members", "🔐 Privacy & Members...", members)):
+            select = discord.ui.Select(placeholder=placeholder, custom_id=custom_id,
+                                       min_values=1, max_values=1, options=options)
+            select.callback = self._callback(select)
+            box.add_item(discord.ui.ActionRow(select))
+        self.add_item(box)
+
+    def _callback(self, select: discord.ui.Select):
+        async def picked(interaction: discord.Interaction):
+            await self._go(interaction, select.values[0])
+        return picked
 
     async def _go(self, interaction: discord.Interaction, action: str):
         try:
@@ -620,54 +663,6 @@ class ControlPanel(_PanelBase):
                     cog.schedule_refresh(interaction.channel.id)
             except Exception:
                 pass
-
-    @discord.ui.select(
-        placeholder="⚙️ Room Settings...", custom_id="vm:settings", min_values=1, max_values=1, row=0,
-        options=[
-            discord.SelectOption(label="Rename Room", emoji="📝", value="rename",
-                                 description="Change the room's name"),
-            discord.SelectOption(label="Member Limit", emoji="👥", value="limit",
-                                 description="Set how many people can join (0 = unlimited)"),
-            discord.SelectOption(label="Room Status", emoji="🎙️", value="status",
-                                 description="Show a short status under the channel name"),
-            discord.SelectOption(label="Bitrate", emoji="🎚️", value="bitrate",
-                                 description="Change the audio quality"),
-            discord.SelectOption(label="Voice Region", emoji="🌍", value="region",
-                                 description="Pick the closest voice server for less lag"),
-            discord.SelectOption(label="Invite Link", emoji="🔗", value="invite",
-                                 description="Create a 1-hour invite straight to this room"),
-            discord.SelectOption(label="Reset Room", emoji="♻️", value="reset",
-                                 description="Restore every setting to default"),
-        ],
-    )
-    async def settings_menu(self, interaction: discord.Interaction, select: discord.ui.Select):
-        await self._go(interaction, select.values[0])
-
-    @discord.ui.select(
-        placeholder="🔐 Privacy & Members...", custom_id="vm:members", min_values=1, max_values=1, row=1,
-        options=[
-            discord.SelectOption(label="Lock Room", emoji="🔒", value="lock",
-                                 description="Stop new people from joining"),
-            discord.SelectOption(label="Hide Room", emoji="👻", value="hide",
-                                 description="Hide the room from everyone else"),
-            discord.SelectOption(label="Permit Member", emoji="✅", value="permit",
-                                 description="Let someone in even when locked or hidden"),
-            discord.SelectOption(label="Reject Member", emoji="🚫", value="reject",
-                                 description="Block someone from joining or seeing the room"),
-            discord.SelectOption(label="Kick Member", emoji="🥾", value="kick",
-                                 description="Remove someone from the room right now"),
-            discord.SelectOption(label="Clear Lists", emoji="🧹", value="clear",
-                                 description="Empty the permit and block lists"),
-            discord.SelectOption(label="Transfer Ownership", emoji="👑", value="transfer",
-                                 description="Hand the room over to someone inside"),
-            discord.SelectOption(label="Claim Room", emoji="🕷️", value="claim",
-                                 description="Only works after the owner has left"),
-            discord.SelectOption(label="Room Information", emoji="ℹ️", value="info",
-                                 description="See every setting (anyone can use this)"),
-        ],
-    )
-    async def members_menu(self, interaction: discord.Interaction, select: discord.ui.Select):
-        await self._go(interaction, select.values[0])
 
 
 # ------------------------------------------------------------------ the cog
@@ -819,14 +814,17 @@ class VoiceMaster(commands.Cog):
             await safe_edit(channel, **extra)
 
         room = self.store.get_room(channel.id)
-        embed = panel_embed(member, room, channel, present=True, count=max(1, len(channel.members)))
-        view = ControlPanel(room["state"], True)
+        text = panel_text(member, room, channel, present=True, count=max(1, len(channel.members)))
+        ping = discord.AllowedMentions(everyone=False, roles=False, users=[member])
+        banner = True
         try:
-            msg = await channel.send(content=member.mention, embed=embed, view=view, file=banner_file())
+            msg = await channel.send(view=ControlPanel(room["state"], True, text=text),
+                                     file=banner_file(), allowed_mentions=ping)
         except discord.HTTPException:
-            embed.set_image(url=None)        # no Attach Files permission? still post the panel
-            msg = await channel.send(content=member.mention, embed=embed, view=view)
-        room["panel"] = msg.id
+            banner = False      # no Attach Files permission? still post the panel
+            msg = await channel.send(view=ControlPanel(room["state"], True, text=text, banner=False),
+                                     allowed_mentions=ping)
+        room.update(panel=msg.id, v2=True, banner=banner)
         self.store.save()
 
     async def delete_room(self, channel):
@@ -878,20 +876,24 @@ class VoiceMaster(commands.Cog):
         if owner is None:
             return
         present = owner in channel.members
-        embed = panel_embed(owner, room, channel, present=present)
-        view = ControlPanel(room["state"], present)
+        text = panel_text(owner, room, channel, present=present)
+        banner = room.get("banner", True)
+        view = ControlPanel(room["state"], present, text=text, banner=banner)
         msg = channel.get_partial_message(room["panel"])
+        quiet = discord.AllowedMentions.none()
         try:
-            await msg.edit(embed=embed, view=view)
+            if room.get("v2"):
+                await msg.edit(view=view, allowed_mentions=quiet)
+            else:       # panel posted by the old code: swap the embed for the new layout
+                await msg.edit(content=None, embed=None, view=view, allowed_mentions=quiet,
+                               attachments=[banner_file()] if banner else [])
+                room["v2"] = True
+                self.store.save()
         except discord.NotFound:
             room.pop("panel", None)
             self.store.save()
-        except discord.HTTPException:
-            try:
-                embed.set_image(url=None)
-                await msg.edit(embed=embed, view=view)
-            except discord.HTTPException:
-                pass
+        except discord.HTTPException as e:
+            print(f"VoiceMaster: panel edit failed in {cid}: {e!r}")
 
     async def _not_owner(self, interaction):
         await _reply(interaction, "Hands off my web!", "Only the room owner can do that. 🕷️", DARK)
