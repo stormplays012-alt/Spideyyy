@@ -10,6 +10,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from spiderduel import start_duel
 from theme import web_embed, RED, BLUE, DARK
 from moderation import fail
 
@@ -938,6 +939,11 @@ class MiniGames(commands.Cog):
     async def connect4(self, interaction: discord.Interaction, opponent: discord.Member):
         await self._challenge(interaction, opponent, "Connect Four",
                               lambda: Connect4View(interaction.user, opponent))
+
+    @game.command(name="duel", description="Challenge a friend to a Spider Duel")
+    @app_commands.describe(opponent="Who do you want to fight?", bet="Webs each player puts in (optional)")
+    async def duel(self, interaction: discord.Interaction, opponent: discord.Member, bet: Optional[int] = 0):
+        await start_duel(interaction, opponent, bet or 0)
 
     @game.command(name="rps", description="Rock paper scissors against a friend (or Spidey)")
     @app_commands.describe(opponent="Who do you want to play? (leave empty to play Spidey)")
