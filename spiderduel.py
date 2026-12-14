@@ -5,6 +5,7 @@ import random
 
 import discord
 
+from duel_art import GIFS
 from economy import MIN_BET, MAX_BET, EMOJI
 from moderation import fail
 from theme import web_embed, RED, DARK
@@ -29,6 +30,7 @@ class Duel:
         self.shield = {i: False for i in self.ids}
         self.turn = random.choice(self.ids)
         self.winner = None
+        self.anim = None                            # key of the animation for the last move
 
     def other(self, uid: int) -> int:
         return self.ids[1] if uid == self.ids[0] else self.ids[0]
@@ -43,6 +45,7 @@ class Duel:
     def play(self, move: str) -> str:
         """Apply the current player's move and return a line describing it ({a} = player, {b} = rival)."""
         a, b = self.turn, self.other(self.turn)
+        blocked = False
         self.shield[a] = False                      # a shield only lasts until your next turn
         if self.venom[a] > 0:
             self.venom[a] -= 1
@@ -65,6 +68,8 @@ class Duel:
         else:
             self.shield[a] = True
             line = "{a} raised a **Web Shield**."
+        flag = blocked if move in ("bite", "venom") else self.shield[b]
+        self.anim = f"{self.ids.index(a)}_{move}_{int(flag)}"
         if self.hp[b] == 0:
             self.winner = a
         else:
@@ -137,6 +142,7 @@ class DuelView(discord.ui.View):
         self.duel = Duel(a.id, b.id)
         self.log = "The duel begins!"
         self.message = None
+        self.image = BANNER_NAME                    # picture currently shown in the embed
         self._sync()
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
@@ -164,7 +170,7 @@ class DuelView(discord.ui.View):
                         value=f"{hp_bar(d.hp[m.id])}\n**{d.hp[m.id]} / {MAX_HP} HP**", inline=False)
         now = result or f"**{self.players[d.turn].mention}'s turn.** Choose a move ({TURN_SECONDS}s)"
         e.add_field(name="Battle", value=f"{self.log}\n{now}", inline=False)
-        e.set_image(url=f"attachment://{BANNER_NAME}")
+        e.set_image(url=f"attachment://{self.image}")
         return e
 
     def _finish(self, winner: int) -> str:
@@ -183,11 +189,14 @@ class DuelView(discord.ui.View):
             return await interaction.response.defer()
         a, b = self.players[d.turn], self.players[d.other(d.turn)]
         self.log = d.play(move).format(a=a.display_name, b=b.display_name)
+        self.image = f"{d.anim}.gif"
+        art = discord.File(io.BytesIO(base64.b64decode(GIFS[d.anim])), filename=self.image)
         if d.winner:
             result = self._finish(d.winner)
-            return await interaction.response.edit_message(embed=self.embed(result), view=None)
+            return await interaction.response.edit_message(embed=self.embed(result), view=None,
+                                                           attachments=[art])
         self._sync()
-        await interaction.response.edit_message(embed=self.embed(), view=self)
+        await interaction.response.edit_message(embed=self.embed(), view=self, attachments=[art])
 
     @discord.ui.button(label="Bite", emoji="🦷", style=discord.ButtonStyle.danger)
     async def bite(self, interaction: discord.Interaction, button: discord.ui.Button):
